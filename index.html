@@ -80,6 +80,17 @@ button{min-height:44px}
 .hp-fill{height:100%;background:var(--red);transition:width .3s}
 .hp-fill.time{background:var(--yel)}
 .sort-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.ai-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0}
+.ai-pill{font-family:'Press Start 2P',monospace;font-size:9px;padding:6px 10px;border:2px solid var(--line);background:var(--card);color:var(--mut);display:inline-flex;align-items:center;gap:6px}
+.ai-pill.live{border-color:var(--grn);color:var(--grn)}
+.ai-pill.warn{border-color:var(--yel);color:var(--yel)}
+.takeaways{margin-top:10px;padding:10px 12px;border-left:3px solid var(--yel);background:rgba(255,210,63,.06);font-size:20px}
+.takeaways ul{margin:4px 0 0;padding-left:20px}
+.takeaways li{margin:4px 0}
+.ai-modal{position:fixed;inset:0;z-index:220;background:rgba(7,10,24,.92);display:flex;align-items:center;justify-content:center;padding:18px;overflow:auto}
+.ai-modal[hidden]{display:none!important}
+.ai-modal select,.ai-modal input{display:block;width:100%;padding:10px;background:var(--bg);color:var(--fg);border:2px solid var(--line);font:20px 'VT323',monospace;margin:6px 0 12px}
+.meter-fill{height:100%;background:var(--grn);transition:width .35s}
 @media(max-width:600px){.sort-grid{grid-template-columns:1fr}.msg{max-width:100%}}
 </style></head><body>
 <header><div class="logo px" onclick="go('home')">FIN<b>QUEST</b></div>
@@ -134,11 +145,28 @@ function esc(s){return String(s).replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";")
 // Configure these with your Supabase project's public URL and anon/publishable key.
 const SUPABASE_URL = "https://mvbpejfpkrixacklxrup.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_gyzjMbLbjMpUznn4giaLnA_PYx5di8z";
-// Optional (LOCAL TESTING ONLY — put your key in gitignored config.js, or use Supabase secrets for production):
+// Optional (LOCAL TESTING ONLY — put keys in gitignored config.js or via the in-app AI Setup, or use Supabase secrets in production):
 const GROQ_API_KEY = window.FINQUEST_GROQ_KEY || "PASTE_GROQ_API_KEY";
+const GEMINI_API_KEY = window.FINQUEST_GEMINI_KEY || "PASTE_GEMINI_API_KEY";
+const OPENAI_API_KEY = window.FINQUEST_OPENAI_KEY || "PASTE_OPENAI_API_KEY";
 const GROQ_CONFIGURED = !!GROQ_API_KEY && !GROQ_API_KEY.includes("PASTE_");
 const CLOUD_CONFIGURED = /^https:\/\//.test(SUPABASE_URL) && !SUPABASE_URL.includes("PASTE_") && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("PASTE_");
-let sb=null, session=null, cloudSaveTimer=null, authMode="signin", cloudLoaded=false, localDemo=false;
+let sb=null, session=null, cloudSaveTimer=null, authMode="signin", cloudLoaded=false, localDemo=false, cloudAiState="unknown", cloudAiNote="";
+function getAiCfg(){
+ let saved=null;
+ try{saved=JSON.parse(localStorage.getItem("fq_ai")||"null")}catch(e){}
+ if(saved&&saved.apiKey&&saved.provider)return saved;
+ if(GROQ_CONFIGURED)return {provider:"groq",apiKey:GROQ_API_KEY};
+ if(GEMINI_API_KEY&&!GEMINI_API_KEY.includes("PASTE_"))return {provider:"gemini",apiKey:GEMINI_API_KEY};
+ if(OPENAI_API_KEY&&!OPENAI_API_KEY.includes("PASTE_"))return {provider:"openai",apiKey:OPENAI_API_KEY};
+ return {provider:"groq",apiKey:""};
+}
+function saveAiCfg(cfg){
+ try{
+  if(!cfg||!cfg.apiKey)localStorage.removeItem("fq_ai");
+  else localStorage.setItem("fq_ai",JSON.stringify({provider:cfg.provider||"groq",apiKey:cfg.apiKey.trim()}));
+ }catch(e){}
+}
 let S;try{S=JSON.parse(localStorage.getItem("fq")||"null")}catch(e){}
 S=S||{name:"Player",xp:0,m:{},badges:[],streak:0,last:"",daily:"",coinsOn:true};
 if(typeof S.coinsOn!=="boolean")S.coinsOn=true;
@@ -217,7 +245,7 @@ const keyOf=t=>Object.keys(allWords()).find(k=>k.toLowerCase()===t.toLowerCase()
 function markTerms(){const c=document.querySelector("#app .card");if(!c)return;const re=new RegExp("\\b("+Object.keys(G).sort((a,b)=>b.length-a.length).join("|")+")(s?)\\b","gi");[...c.childNodes].filter(n=>n.nodeType===3).forEach(n=>{const s=document.createElement("span");s.innerHTML=esc(n.textContent).replace(re,(m,t)=>`<button class="term" data-t="${t}">${m}</button>`);n.replaceWith(s)})}
 function showWord(k,def){S.words=S.words||{};S.words[k]=1;save();document.getElementById("pop")?.remove();const p=document.createElement("div");p.id="pop";p.className="card";p.setAttribute("role","dialog");p.innerHTML=`<h3>${esc(k)}</h3><p>${esc(def)}</p><button onclick="this.parentNode.remove();go('words','play')">PLAY A MATCH</button> <button class="alt" onclick="this.parentNode.remove()">CLOSE</button>`;document.body.appendChild(p)}
 addEventListener("click",e=>{const t=e.target.closest(".term");if(t){const k=keyOf(t.dataset.t);if(k)showWord(k,allWords()[k])}});
-async function askWord(){const i=document.getElementById("ask"),o=document.getElementById("askOut"),b=document.getElementById("askBtn"),t=i.value.trim();if(!t)return;const k=keyOf(t);if(k){showWord(k,allWords()[k]);return}if(!session||!sb){o.textContent="Sign in to ask about new words.";return}b.disabled=true;o.textContent="Looking it up…";const {data,error}=await sb.functions.invoke("explain",{body:{term:t}});b.disabled=false;if(error||!data?.definition){let m=data?.message;try{m=m||(await error.context.json()).message}catch(e){}o.textContent=m||"Could not look that up. Try again later.";return}o.textContent="AI explanation. Check important details with a trusted source.";S.extra=S.extra||{};S.extra[t]=data.definition;showWord(t,data.definition)}
+async function askWord(){const i=document.getElementById("ask"),o=document.getElementById("askOut"),b=document.getElementById("askBtn"),t=i.value.trim();if(!t)return;const k=keyOf(t);if(k){showWord(k,allWords()[k]);return}b.disabled=true;o.textContent="Looking it up with Live AI…";let def=null,errMsg=null;const cfg=getAiCfg();if(sb&&!cfg.apiKey){try{const {data,error}=await sb.functions.invoke("explain",{body:{term:t}});if(!error&&data?.definition)def=data.definition;else if(error?.context){try{errMsg=(await error.context.json()).message}catch(e){}}}catch(e){}}if(!def&&cfg.apiKey){try{const sys="Explain this finance, economics, investing, tax, banking, corporate finance, or scam-safety term in 2-3 clear sentences with a brief example. Do not use the term itself. If unrelated to finance or money, reply exactly NOT_FINANCE.";const raw=await callProviderText(cfg.provider,cfg.apiKey,sys,[],t,false);if(raw&&raw.includes("NOT_FINANCE"))errMsg="I only explain finance and money terms.";else if(raw)def=raw.trim();}catch(e){errMsg=e.message||"Direct AI lookup failed.";}}b.disabled=false;if(!def){o.textContent=errMsg||(sb?"Cloud explain function not available yet — add a Live AI key in Guide → AI Setup or deploy the Supabase explain function.":"Sign in or add a Live AI key in Guide → AI Setup to look up new terms.");return}o.textContent="AI explanation. Check important details with a trusted source.";S.extra=S.extra||{};S.extra[t]=def;showWord(t,def)}
 const mix=a=>a.map(x=>[Math.random(),x]).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
 let game;
 function words(mode){document.getElementById("pop")?.remove();if(mode==="play"){const all=allWords(),seen=mix(Object.keys(S.words||{}).filter(k=>all[k])),set=[...seen,...mix(Object.keys(G).filter(k=>!seen.includes(k)))].slice(0,4);game={set,order:mix(set),i:0,miss:0};return round()}
@@ -228,14 +256,96 @@ function pick(n,b){if(game.order[n]===game.set[game.i]){game.i++;sfx(880,.15);ro
 
 // FinQuest Guide Chatbot + Question-to-Game Generator
 const CHAT_PROMPTS=[
- "Budget my ₹25,000 salary",
- "How do I spot UPI & KYC scams?",
- "3-year vs 5-year car loan?",
- "How does CIBIL score work?",
- "Is paying minimum card due okay?",
- "How to start investing ₹2,000/mo?"
+ "I earn ₹45,000/mo & pay ₹15k rent — build my budget",
+ "Explain P/E ratio, ROE & how to evaluate a stock",
+ "Old vs New tax regime for ₹12 LPA income",
+ "How do call & put options work with an example?",
+ "How does RBI repo rate affect my home loan EMI?",
+ "How do I spot UPI, KYC & investment scams?"
 ];
-let chatLog=[{role:"bot",text:"Hi! Ask me any money question (budgeting, UPI/scam safety, loans, credit score, cards, or investing). I will answer it and build a custom mini-game from your question!",mode:"READY"}],chatGames=[],activeGen=null;
+let chatLog=[{role:"bot",text:"Hi! I am **FinQuest Guide**. Ask me **anything** in finance—personal budgeting, stocks, valuation, options, mutual funds, taxes, RBI macro policy, loans, CIBIL, corporate finance, crypto, or scam defence. I will tailor the answer to your exact prompt and generate a playable mini-game!",mode:"READY"}],chatGames=[],activeGen=null;
+
+const LIVE_SYSTEM_PROMPT=`You are FinQuest Guide, an expert, comprehensive AI financial literacy educator and interactive game designer.
+You have deep mastery across ALL domains of finance:
+- Personal finance: budgeting, cash flow, emergency funds, debt payoff (snowball/avalanche), savings rates, goal planning.
+- Banking & credit: savings/FD/RD, UPI/NEFT/RTGS/IMPS, credit cards, billing cycles, minimum due traps, CIBIL/credit scores, loans, EMI amortization, mortgages.
+- Investing & markets: stocks, equity valuation (P/E, P/B, ROE, ROCE, EV/EBITDA, DCF), mutual funds, SIPs, index funds, ETFs, asset allocation, diversification, bonds, yields, REITs, gold, commodities.
+- Derivatives & corporate finance: options (calls, puts, strike, premium, Greeks, hedging), futures, margin, short selling, WACC, NPV, IRR, P&L, balance sheet, cash flow statement.
+- Macroeconomics & policy: central banks (RBI/Fed), repo rate, inflation, GDP, yield curves, fiscal & monetary policy, forex.
+- Taxation, retirement & insurance: Old vs New income tax regimes, STCG/LTCG, 80C/80D, GST, TDS, EPF, PPF, NPS, FIRE, term & health insurance.
+- Fintech, crypto & fraud defense: crypto/DeFi risks, UPI/KYC phishing, Ponzi/MLM schemes, pump-and-dump traps, OTP/PIN safety.
+
+Rules:
+1. Understand the user's EXACT prompt, context, numbers, goals, and conversation history. Never give a generic canned answer—personalize your explanation and calculations to their exact scenario.
+2. Explain clearly and professionally in 4-7 well-structured sentences (you may use **bold** and line breaks). Include concrete math/examples when numbers are involved.
+3. Educational only: no personalized buy/sell stock tips, no guaranteed returns, never ask for OTPs/PINs/bank details.
+4. If completely unrelated to finance, economics, money, business, accounting, taxes, investing, banking, or financial scam safety, reply EXACT JSON:
+{"off_topic":true,"reply":"I specialize in finance, economics, investing, banking, taxes, and money safety. Ask me anything in those areas and I will build a custom game for it!"}
+5. Otherwise reply with STRICT valid JSON (no markdown fences):
+{
+  "reply": "Personalized explanation tailored directly to the prompt",
+  "keyTakeaways": ["Takeaway 1", "Takeaway 2", "Takeaway 3"],
+  "followUps": ["Relevant follow-up question 1?", "Relevant follow-up question 2?"],
+  "topic": "budget|invest|cards|loans|credit|scam|tax|markets|macro|corporate|retirement|insurance|crypto|general",
+  "game": { ... }
+}
+Game must be ONE of these 4 types tailored to the prompt:
+- "quiz": {"type":"quiz","title":"Title","subtitle":"Mission","bossName":"BOSS NAME","questions":[{"q":"Question?","options":["A","B","C"],"answer":0,"explain":"Why"}]} (3-4 questions, 3-4 options)
+- "sorter": {"type":"sorter","title":"Title","subtitle":"Mission","leftLabel":"LEFT","rightLabel":"RIGHT","seconds":40,"items":[{"text":"Scenario","side":"left","explain":"Why"}]} (6-8 items)
+- "budget_challenge": {"type":"budget_challenge","title":"Title","subtitle":"Mission","income":45000,"needsMaxPct":50,"wantsMaxPct":30,"targetSavingsPct":20,"categories":[{"label":"Category","pct":0.3,"kind":"n"}],"tip":"Tip"} (kind is "n", "w", or "s")
+- "scenario": {"type":"scenario","title":"Title","subtitle":"Mission","metricLabel":"Wealth Score","steps":[{"situation":"Dilemma","choices":[{"label":"Choice","delta":20,"outcome":"Result","best":true}]}]} (3 steps, 3 choices each)`;
+
+function formatAiText(s){
+ return esc(s).replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>").replace(/`([^`]+)`/g,"<code>$1</code>").replace(/\n/g,"<br>");
+}
+
+function validateGenGame(g){
+ if(!g||typeof g!=="object"||typeof g.title!=="string"||typeof g.subtitle!=="string")return false;
+ if(g.type==="quiz"){
+  return Array.isArray(g.questions)&&g.questions.length>=2&&g.questions.every(q=>q&&typeof q.q==="string"&&Array.isArray(q.options)&&q.options.length>=2&&q.options.length<=4&&typeof q.answer==="number"&&q.answer>=0&&q.answer<q.options.length&&typeof q.explain==="string");
+ }
+ if(g.type==="sorter"){
+  return typeof g.leftLabel==="string"&&typeof g.rightLabel==="string"&&Array.isArray(g.items)&&g.items.length>=4&&g.items.every(it=>it&&typeof it.text==="string"&&(it.side==="left"||it.side==="right")&&typeof it.explain==="string");
+ }
+ if(g.type==="budget_challenge"){
+  return typeof g.income==="number"&&g.income>=1000&&g.income<=100000000;
+ }
+ if(g.type==="scenario"){
+  return Array.isArray(g.steps)&&g.steps.length>=2&&g.steps.every(st=>st&&typeof st.situation==="string"&&Array.isArray(st.choices)&&st.choices.length>=2&&st.choices.every(c=>c&&typeof c.label==="string"&&typeof c.delta==="number"&&typeof c.outcome==="string"));
+ }
+ return false;
+}
+
+async function callProviderText(provider,apiKey,sysPrompt,hist,question,jsonMode){
+ if(provider==="gemini"){
+  const contents=[...hist.map(m=>({role:m.role==="assistant"?"model":"user",parts:[{text:m.text}]})),{role:"user",parts:[{text:question}]}];
+  const cfg={temperature:0.45,maxOutputTokens:jsonMode?2048:260};
+  if(jsonMode)cfg.responseMimeType="application/json";
+  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,{
+   method:"POST",
+   headers:{"content-type":"application/json"},
+   body:JSON.stringify({systemInstruction:{parts:[{text:sysPrompt}]},contents,generationConfig:cfg})
+  });
+  if(!r.ok){
+   let err="Gemini HTTP "+r.status;
+   try{err=(await r.json()).error?.message||err}catch(e){}
+   throw new Error(err);
+  }
+  const d=await r.json();
+  return d.candidates?.[0]?.content?.parts?.[0]?.text?.trim()||"";
+ }
+ const url=provider==="openai"?"https://api.openai.com/v1/chat/completions":"https://api.groq.com/openai/v1/chat/completions";
+ const model=provider==="openai"?"gpt-4o-mini":"llama-3.3-70b-versatile";
+ const body={model,max_tokens:jsonMode?1800:260,temperature:0.45,messages:[{role:"system",content:sysPrompt},...hist.map(m=>({role:m.role,content:m.text})),{role:"user",content:question}]};
+ if(jsonMode)body.response_format={type:"json_object"};
+ const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+apiKey},body:JSON.stringify(body)});
+ if(!r.ok){
+  let err=(provider==="openai"?"OpenAI":"Groq")+" HTTP "+r.status;
+  try{err=(await r.json()).error?.message||err}catch(e){}
+  throw new Error(err);
+ }
+ return (await r.json()).choices?.[0]?.message?.content?.trim()||"";
+}
 
 function parseRupees(q,fallback=30000){
  const m=q.toLowerCase().match(/(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(k|l|lakh|lakhs)?/i);
@@ -250,8 +360,9 @@ function localGuide(q){
  const t=q.toLowerCase();
  if(/scam|otp|upi|kyc|phish|fraud|link|pin|hack|refund|lottery|prize/.test(t)){
   return {
-   topic:"scam",mode:"ARCADE ENGINE",
+   topic:"scam",mode:"OFFLINE FALLBACK",
    reply:"Scammers create false urgency (like 'KYC expires today') or fake rewards to make you click links, scan 'receive money' QR codes, or share OTPs/PINs. Remember: you never enter a UPI PIN to receive money, and no bank ever asks for your OTP.",
+   keyTakeaways:["Never enter a UPI PIN to receive money.","No genuine bank or KYC officer asks for your OTP.","Verify alerts only inside the official bank app."],
    game:{type:"sorter",title:"SCAM OR SAFE BLITZ",subtitle:"Sort these messages before the timer runs out!",leftLabel:"🚩 SCAM",rightLabel:"✅ SAFE",seconds:35,items:[
     {text:"SMS: Your KYC expires in 2 hrs! Click bit.ly/kyc-fast",side:"left",explain:"Urgency + shortened link = classic phishing."},
     {text:"Buyer says: Scan this QR and enter UPI PIN to receive ₹2,000",side:"left",explain:"You NEVER enter a PIN to receive money."},
@@ -265,15 +376,17 @@ function localGuide(q){
  if(/budget|salary|income|50\/30\/20|spend|save|rent|expense|allowance/.test(t)){
   const inc=parseRupees(q,30000);
   return {
-   topic:"budget",mode:"ARCADE ENGINE",
-   reply:`For a monthly income of ${fm(inc)}, a strong starting framework is the 50/30/20 rule: keep Needs (rent, food, transport, education) at or below 50% (${fm(inc*.5)}), Wants at or below 30% (${fm(inc*.3)}), and put at least 20% (${fm(inc*.2)}) into Savings first.`,
+   topic:"budget",mode:"OFFLINE FALLBACK",
+   reply:`For a monthly income of **${fm(inc)}**, a strong starting framework is the **50/30/20 rule**: keep Needs at or below 50% (**${fm(inc*.5)}**), Wants at or below 30% (**${fm(inc*.3)}**), and direct at least 20% (**${fm(inc*.2)}**) into Savings first.`,
+   keyTakeaways:[`Max Needs: ${fm(inc*.5)}/mo`,`Max Wants: ${fm(inc*.3)}/mo`,`Min Savings: ${fm(inc*.2)}/mo`],
    game:{type:"budget_challenge",title:`${fm(inc)} SALARY QUEST`,subtitle:`Balance ${fm(inc)} using the 50/30/20 rule without overspending!`,income:inc,needsMaxPct:50,wantsMaxPct:30,targetSavingsPct:20,tip:"Pay yourself first: set Savings to at least 20% before adjusting Wants."}
   };
  }
  if(/credit|cibil|score|enquir|utilisation|utilization|limit/.test(t)){
   return {
-   topic:"credit",mode:"ARCADE ENGINE",
+   topic:"credit",mode:"OFFLINE FALLBACK",
    reply:"A credit score (300–900) reflects how reliably you repay borrowed money. Paying every EMI and card bill on time and keeping credit utilisation under 30% boost your score, while missed due dates and multiple loan applications in a short time hurt it.",
+   keyTakeaways:["On-time payment is the #1 score driver.","Keep card utilisation below 30% of limit.","Checking your own score does not hurt it."],
    game:{type:"sorter",title:"CIBIL SCORE RUSH",subtitle:"Does this habit boost or hurt a credit score?",leftLabel:"📉 HURTS SCORE",rightLabel:"📈 BOOSTS SCORE",seconds:35,items:[
     {text:"Paying every EMI and credit card bill before the due date",side:"right",explain:"On-time repayment is the #1 positive factor."},
     {text:"Using 85% of your credit card limit every month",side:"left",explain:"High utilisation (>30%) signals credit stress."},
@@ -286,8 +399,9 @@ function localGuide(q){
  }
  if(/\b(loan|emi|tenure|car|home|borrow|debt)s?\b/.test(t)){
   return {
-   topic:"loans",mode:"ARCADE ENGINE",
-   reply:"A longer loan tenure lowers your monthly EMI, which feels easier month-to-month, but you pay much more total interest over the years. Always compare the total repayment (principal + total interest + fees), not just the EMI.",
+   topic:"loans",mode:"OFFLINE FALLBACK",
+   reply:"A longer loan tenure lowers your monthly EMI, which feels easier month-to-month, but you pay much more total interest over the years. Always compare the **total repayment** (principal + total interest + fees), not just the EMI.",
+   keyTakeaways:["Shorter tenure = higher EMI but lower total interest.","EMI depends on principal, rate, and months.","Compare total cost + processing fees."],
    game:{type:"quiz",title:"EMI OGRE BOSS BATTLE",subtitle:"Defeat the EMI Ogre by picking the smartest loan moves!",questions:[
     {q:"A 5-year loan has a lower EMI than a 3-year loan at the same rate. Which costs less overall?",options:["The 3-year loan (less total interest)","The 5-year loan","Both cost the exact same"],answer:0,explain:"Shorter tenure means higher EMI but much less total interest."},
     {q:"Which three numbers decide your monthly EMI?",options:["Bank name, age, city","Principal, interest rate, tenure","Salary, PAN, Aadhaar"],answer:1,explain:"Principal, annual interest rate, and number of months drive the EMI."},
@@ -297,8 +411,9 @@ function localGuide(q){
  }
  if(/card|debit|minimum|billing|due/.test(t)){
   return {
-   topic:"cards",mode:"ARCADE ENGINE",
-   reply:"A debit card spends money already in your bank account, while a credit card borrows from a limit for a billing cycle. Paying only the 'minimum due' avoids a late fee, but high interest (often 36–42% per year) keeps growing on the remaining balance—so always aim to pay the full bill.",
+   topic:"cards",mode:"OFFLINE FALLBACK",
+   reply:"A debit card spends money already in your bank account, while a credit card borrows from a limit for a billing cycle. Paying only the **minimum due** avoids a late fee, but high interest (often 36–42% per year) keeps growing on the remaining balance.",
+   keyTakeaways:["Pay 100% of your card statement by the due date.","Minimum due still triggers steep interest.","Never withdraw cash on a credit card."],
    game:{type:"quiz",title:"INTEREST HYDRA BATTLE",subtitle:"Outsmart credit & debit card traps to defeat the Hydra!",questions:[
     {q:"You pay only the Rs 1,000 minimum due on a Rs 20,000 card bill. What happens?",options:["Remaining Rs 19,000 is interest-free","High interest is charged on the unpaid balance","Your credit limit doubles"],answer:1,explain:"Paying only the minimum due leaves heavy interest on the rest."},
     {q:"Which card spends your own bank balance directly?",options:["Debit card","Credit card","Charge card"],answer:0,explain:"Debit cards pull straight from your bank account."},
@@ -307,9 +422,12 @@ function localGuide(q){
   };
  }
  if(/invest|sip|compound|mutual|stock|inflation|emergency|fd|gold|wealth/.test(t)){
+  const amt=parseRupees(q,2000);
+  const fv10=Math.round(amt*((Math.pow(1+0.12/12,120)-1)/(0.12/12)));
   return {
-   topic:"invest",mode:"ARCADE ENGINE",
-   reply:"Start by building an emergency fund (3–6 months of basic expenses) before taking investment risk. Then, investing regularly (like a monthly SIP) lets compound interest grow returns on your past returns—while diversification spreads risk instead of betting on one hot tip.",
+   topic:"invest",mode:"OFFLINE FALLBACK",
+   reply:`Start with an emergency fund (3–6 months of expenses) before taking market risk. A monthly SIP of **${fm(amt)}** for 10 years at an illustrative 12%/yr return equals **${fm(amt*120)}** invested growing to roughly **${fm(fv10)}** via compounding (hypothetical, not guaranteed).`,
+   keyTakeaways:["Build 3–6 months emergency fund first.","Time in the market powers compounding.","Diversify across assets instead of chasing single tips."],
    game:{type:"quiz",title:"INFLATION DRAGON QUEST",subtitle:"Master compounding and risk to beat the Inflation Dragon!",questions:[
     {q:"What should you build BEFORE investing in market-linked assets?",options:["An emergency fund","A collection of hot stock tips","Credit card debt"],answer:0,explain:"An emergency fund keeps you from selling investments during a crisis."},
     {q:"If inflation is 6% and your savings account pays 3%, your buying power…",options:["Rises","Falls","Stays identical"],answer:1,explain:"Prices are rising faster than your interest."},
@@ -318,8 +436,8 @@ function localGuide(q){
   };
  }
  return {
-  topic:"general",mode:"ARCADE ENGINE",
-  reply:"Great money question! A solid personal finance foundation comes down to 4 habits: track your 50/30/20 budget, keep an emergency fund, pay credit bills in full on time, and never share OTPs or PINs. Try this quick Money Smarts challenge based on those essentials!",
+  topic:"general",mode:"OFFLINE FALLBACK",
+  reply:"*(Offline fallback active — connect Live AI via **⚙ AI SETUP** to get personalized answers on any advanced finance topic like taxes, stock ratios, options, macroeconomics, or corporate finance!)*\nA solid financial foundation rests on 4 pillars: a 50/30/20 budget, an emergency fund, paying credit in full on time, and strict scam hygiene.",
   game:{type:"quiz",title:"MONEY MONSTER ARENA",subtitle:"Test your everyday money smarts!",questions:[
    {q:"What is the 50/30/20 rule?",options:["50% Needs, 30% Wants, 20% Savings","50% Rent, 30% Loans, 20% Fun","50% Stocks, 30% Gold, 20% Cash"],answer:0,explain:"50% needs, 30% wants, 20% savings or debt payoff."},
    {q:"Someone calls claiming to be from your bank and asks for an OTP. You…",options:["Hang up immediately","Read it if they know your name","Share half the digits"],answer:0,explain:"Banks never ask for your OTP."},
@@ -328,16 +446,33 @@ function localGuide(q){
  };
 }
 
+function getAiStatusInfo(){
+ const cfg=getAiCfg();
+ if(cfg.apiKey)return {live:true,label:"LIVE AI: "+cfg.provider.toUpperCase()+" (DIRECT)",cls:"live"};
+ if(cloudAiState==="live")return {live:true,label:"LIVE AI: CLOUD",cls:"live"};
+ if(cloudAiState==="unavailable")return {live:false,label:"OFFLINE FALLBACK ("+(cloudAiNote||"SETUP NEEDED")+")",cls:"warn"};
+ if(CLOUD_CONFIGURED&&sb)return {live:true,label:"CLOUD AI: READY (ASK TO CONNECT)",cls:"live"};
+ return {live:false,label:"OFFLINE FALLBACK — SETUP LIVE AI",cls:"warn"};
+}
+
 function chat(){
+ const st=getAiStatusInfo();
  $(`<button class="alt" onclick="go('dash')">◀ DASHBOARD</button>
  <h2 class="px" style="font-size:14px">🤖 FINQUEST GUIDE &amp; GAME MAKER</h2>
- <p class="note">Ask any finance question. The guide answers it and builds a custom arcade game from your question!${session&&sb?"":" (Local Arcade Engine active — sign in for Cloud AI.)"}</p>
+ <div class="ai-bar">
+  <span id="aiPill" class="ai-pill ${st.cls}">● ${esc(st.label)}</span>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+   <button type="button" class="alt" onclick="openAiSetup()">⚙ AI SETUP</button>
+   <button type="button" class="alt" onclick="chatLog=chatLog.slice(0,1);chatGames=[];activeGen=null;chat()">CLEAR</button>
+  </div>
+ </div>
+ <p class="note">Ask any finance question (personal finance, investing, taxes, options, valuation, macro, corporate finance, scams). Live AI personalizes the answer and builds a custom playable game!</p>
  <div class="chips">${CHAT_PROMPTS.map(p=>`<button type="button" class="chip" onclick="askGuide('${esc(p).replace(/'/g,"&#39;")}')">${esc(p)}</button>`).join("")}</div>
  <div class="card">
   <div id="chatLog" class="chat-log" aria-live="polite"></div>
   <form class="chat-bar" onsubmit="event.preventDefault();askGuide()">
    <label for="chatIn" style="position:absolute;left:-9999px">Ask a finance question</label>
-   <input id="chatIn" maxlength="300" placeholder="Ask e.g. 'Budget my 25000 salary' or 'How do UPI scams work?'" autocomplete="off">
+   <input id="chatIn" maxlength="500" placeholder="Ask anything about finance (e.g. 'Compare P/E vs EV/EBITDA' or 'Budget ₹60k salary')" autocomplete="off">
    <button id="chatBtn" type="submit">ASK ▶</button>
   </form>
  </div>
@@ -348,7 +483,16 @@ function chat(){
 
 function renderChat(){
  const el=document.getElementById("chatLog");if(!el)return;
- el.innerHTML=chatLog.map(m=>`<div class="msg ${m.role}"><div class="msg-meta"><span>${m.role==="user"?"YOU":"FINQUEST GUIDE"}</span>${m.mode?`<span>${esc(m.mode)}</span>`:""}</div><div>${esc(m.text)}</div>${typeof m.gameIdx==="number"?`<div style="margin-top:10px"><button class="g" onclick="startGenGame(${m.gameIdx})">▶ PLAY GAME: ${esc(chatGames[m.gameIdx].title)}</button></div>`:""}</div>`).join("");
+ const pill=document.getElementById("aiPill");
+ if(pill){const st=getAiStatusInfo();pill.className="ai-pill "+st.cls;pill.textContent="● "+st.label;}
+ el.innerHTML=chatLog.map((m,idx)=>{
+  const isLast=idx===chatLog.length-1;
+  const takeaways=Array.isArray(m.takeaways)&&m.takeaways.length?`<div class="takeaways"><b>Key Takeaways</b><ul>${m.takeaways.map(t=>`<li>${formatAiText(t)}</li>`).join("")}</ul></div>`:"";
+  const diag=m.diag?`<div class="note" style="margin-top:8px;color:var(--yel)">⚠ ${esc(m.diag)} <button type="button" class="chip" style="margin-left:6px" onclick="openAiSetup()">⚙ Configure Live AI</button></div>`:"";
+  const gameBtn=typeof m.gameIdx==="number"?`<div style="margin-top:10px"><button class="g" onclick="startGenGame(${m.gameIdx})">▶ PLAY GAME: ${esc(chatGames[m.gameIdx].title)}</button></div>`:"";
+  const followUps=isLast&&Array.isArray(m.followUps)&&m.followUps.length?`<div class="chips" style="margin-top:10px">${m.followUps.map(f=>`<button type="button" class="chip" onclick="askGuide('${esc(f).replace(/'/g,"&#39;")}')">↳ ${esc(f)}</button>`).join("")}</div>`:"";
+  return `<div class="msg ${m.role}"><div class="msg-meta"><span>${m.role==="user"?"YOU":"FINQUEST GUIDE"}</span>${m.mode?`<span>${esc(m.mode)}</span>`:""}</div><div>${formatAiText(m.text)}</div>${takeaways}${diag}${gameBtn}${followUps}</div>`;
+ }).join("");
  el.scrollTop=el.scrollHeight;
 }
 
@@ -359,52 +503,164 @@ async function askGuide(prefill){
  if(inp&&prefill===undefined)inp.value="";
  if(btn)btn.disabled=true;
  chatLog.push({role:"user",text:q});
- chatLog.push({role:"bot",text:"Thinking & building your game...",mode:"LOADING"});
+ chatLog.push({role:"bot",text:"Analyzing your question & crafting a custom game...",mode:"THINKING"});
  renderChat();
  sfx(700,.06,"square",900);
 
- let res=null,blockMsg=null;
- const hist=chatLog.slice(-6,-2).map(m=>({role:m.role==="bot"?"assistant":"user",text:m.text}));
- if(session&&sb){
+ let res=null,blockMsg=null,diagMsg="";
+ const hist=chatLog.slice(-8,-2).map(m=>({role:m.role==="bot"?"assistant":"user",text:String(m.text).slice(0,800)}));
+ const cfg=getAiCfg();
+
+ if(cfg.apiKey){
+  try{
+   const raw=await callProviderText(cfg.provider,cfg.apiKey,LIVE_SYSTEM_PROMPT,hist,q,true);
+   const cleaned=raw.replace(/^```json\s*/i,"").replace(/```$/i,"").trim();
+   const p=JSON.parse(cleaned);
+   if(p.off_topic){
+    blockMsg=p.reply||"I only answer finance and money questions.";
+   }else if(p.reply&&validateGenGame(p.game)){
+    res={
+     reply:p.reply,
+     takeaways:Array.isArray(p.keyTakeaways)?p.keyTakeaways:[],
+     followUps:Array.isArray(p.followUps)?p.followUps:[],
+     topic:p.topic||"general",
+     game:p.game,
+     mode:"LIVE AI · "+cfg.provider.toUpperCase()
+    };
+   }else{
+    diagMsg="AI returned an unexpected payload. Retrying or switching provider may help.";
+   }
+  }catch(e){
+   diagMsg="Direct "+cfg.provider.toUpperCase()+" AI error: "+(e.message||"Request failed");
+  }
+ }
+
+ if(!res&&!blockMsg&&CLOUD_CONFIGURED&&sb){
   try{
    const {data,error}=await sb.functions.invoke("chat",{body:{question:q,history:hist}});
-   if(!error&&data&&data.reply&&data.game){
-    res={reply:data.reply,topic:data.topic||"general",game:data.game,mode:"CLOUD AI"};
-   }else if(error?.context){
-    const st=error.context.status;
+   if(!error&&data&&data.reply&&validateGenGame(data.game)){
+    cloudAiState="live";cloudAiNote="";
+    res={
+     reply:data.reply,
+     takeaways:Array.isArray(data.keyTakeaways)?data.keyTakeaways:[],
+     followUps:Array.isArray(data.followUps)?data.followUps:[],
+     topic:data.topic||"general",
+     game:data.game,
+     mode:"LIVE AI · "+String(data.provider||"CLOUD").toUpperCase()
+    };
+   }else if(error){
+    const st=error?.context?.status;
+    let errText="";
+    try{errText=(await error.context.json()).message||""}catch(e){}
     if(st===422||st===429){
-     try{blockMsg=(await error.context.json()).message}catch(e){}
+     blockMsg=errText||"Please ask a finance-related question.";
+    }else{
+     cloudAiState="unavailable";
+     if(st===404){cloudAiNote="DEPLOY EDGE FN";diagMsg="Cloud AI function is not deployed on Supabase yet (HTTP 404).";}
+     else if(st===401){cloudAiNote="SIGN IN NEEDED";diagMsg=errText||"Sign in or add a browser API key in AI Setup.";}
+     else{cloudAiNote="CLOUD ERROR";diagMsg=errText||("Cloud AI unavailable (HTTP "+(st||"network")+").");}
     }
    }
-  }catch(e){}
+  }catch(e){
+   cloudAiState="unavailable";cloudAiNote="OFFLINE";
+   diagMsg=diagMsg||"Could not reach Cloud AI.";
+  }
  }
- if(!res&&!blockMsg&&GROQ_CONFIGURED){
-  try{
-   const sys=`You are FinQuest Guide, a friendly financial literacy tutor for students in India. Answer in 2-4 plain sentences (educational only, no investment advice, never ask for OTPs/PINs). Reply with STRICT JSON: {"reply":"...","topic":"budget|invest|cards|loans|credit|scam|general","game":...} where game.type is "quiz" (title,subtitle,questions:[{q,options:[3],answer:0|1|2,explain}]), "sorter" (title,subtitle,leftLabel,rightLabel,seconds:35,items:[{text,side:"left"|"right",explain}]), or "budget_challenge" (title,subtitle,income:number,needsMaxPct:50,wantsMaxPct:30,targetSavingsPct:20,tip). If off-topic, reply {"off_topic":true,"reply":"I only answer money and finance questions."}.`;
-   const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{
-    method:"POST",
-    headers:{"content-type":"application/json",authorization:"Bearer "+GROQ_API_KEY},
-    body:JSON.stringify({model:"llama-3.3-70b-versatile",max_tokens:900,temperature:0.5,response_format:{type:"json_object"},messages:[{role:"system",content:sys},...hist.map(m=>({role:m.role,content:m.text})),{role:"user",content:q}]})
-   });
-   if(r.ok){
-    const raw=(await r.json()).choices?.[0]?.message?.content?.trim()||"{}";
-    const p=JSON.parse(raw);
-    if(p.off_topic)blockMsg=p.reply||"I only answer money and finance questions.";
-    else if(p.reply&&p.game&&p.game.type)res={reply:p.reply,topic:p.topic||"general",game:p.game,mode:"GROQ AI"};
-   }
-  }catch(e){}
- }
+
  chatLog.pop();
  if(blockMsg){
   chatLog.push({role:"bot",text:blockMsg,mode:"NOTICE"});
  }else{
-  if(!res)res=localGuide(q);
+  if(!res){
+   res=localGuide(q);
+   if(!diagMsg&&!cfg.apiKey)diagMsg="Using offline fallback. Connect Live AI for true prompt-aware answers across all of finance.";
+  }
+  if(res.game&&!res.game.topic)res.game.topic=res.topic;
   const idx=chatGames.push(res.game)-1;
-  chatLog.push({role:"bot",text:res.reply,mode:res.mode,gameIdx:idx});
+  chatLog.push({role:"bot",text:res.reply,takeaways:res.takeaways||[],followUps:res.followUps||[],mode:res.mode,gameIdx:idx,diag:diagMsg});
   sfx(980,.1,"square",1320);
  }
  if(btn)btn.disabled=false;
  renderChat();
+}
+
+function openAiSetup(){
+ document.getElementById("aiModal")?.remove();
+ const cfg=getAiCfg();
+ const m=document.createElement("div");
+ m.id="aiModal";
+ m.className="ai-modal";
+ m.setAttribute("role","dialog");
+ m.setAttribute("aria-modal","true");
+ m.innerHTML=`<div class="auth-card">
+  <div class="px" style="color:var(--grn);font-size:10px">LIVE AI ENGINE SETUP</div>
+  <h1>CONNECT REAL-TIME AI</h1>
+  <p class="note">FinQuest Guide can run via your <b>Supabase Cloud Edge Function</b> (for all users) or directly from your browser using a personal API key (saved only in your browser's localStorage).</p>
+  <div class="card" style="margin:10px 0">
+   <b>Option 1: Instant Browser Live AI (BYOK)</b>
+   <label for="aiProv">Provider</label>
+   <select id="aiProv">
+    <option value="groq" ${cfg.provider==="groq"?"selected":""}>Groq (Llama 3.3 70B — Free &amp; Ultra-Fast)</option>
+    <option value="gemini" ${cfg.provider==="gemini"?"selected":""}>Google Gemini (Gemini 2.5 Flash — Free Tier)</option>
+    <option value="openai" ${cfg.provider==="openai"?"selected":""}>OpenAI (GPT-4o mini)</option>
+   </select>
+   <label for="aiKey">API Key (stored locally in this browser only)</label>
+   <input id="aiKey" type="password" value="${esc(cfg.apiKey)}" placeholder="Paste Groq (gsk_...), Gemini (AIza...), or OpenAI (sk-...) key">
+   <div style="display:flex;gap:8px;flex-wrap:wrap">
+    <button type="button" class="g" onclick="saveAiModal()">SAVE &amp; ACTIVATE</button>
+    <button type="button" class="alt" onclick="clearAiModal()">CLEAR KEY</button>
+   </div>
+  </div>
+  <div class="card" style="margin:10px 0">
+   <b>Option 2: Supabase Cloud AI (Production)</b>
+   <p class="note">Deploy <code>supabase/functions/chat</code> &amp; <code>explain</code> and set <code>GROQ_API_KEY</code> or <code>GEMINI_API_KEY</code> in Supabase Secrets.</p>
+   <button type="button" class="alt" id="testCloudBtn" onclick="testCloudAi()">TEST CLOUD AI</button>
+   <div id="aiModalStatus" class="auth-status"></div>
+  </div>
+  <button type="button" class="alt" onclick="document.getElementById('aiModal').remove()">CLOSE</button>
+ </div>`;
+ document.body.appendChild(m);
+}
+
+function saveAiModal(){
+ const prov=document.getElementById("aiProv").value;
+ const key=document.getElementById("aiKey").value.trim();
+ if(!key){toast("Paste an API key first");return}
+ saveAiCfg({provider:prov,apiKey:key});
+ toast("Live AI ("+prov.toUpperCase()+") activated!");
+ document.getElementById("aiModal")?.remove();
+ renderChat();
+}
+
+function clearAiModal(){
+ saveAiCfg(null);
+ toast("Browser AI key cleared");
+ document.getElementById("aiModal")?.remove();
+ renderChat();
+}
+
+async function testCloudAi(){
+ const stEl=document.getElementById("aiModalStatus"),btn=document.getElementById("testCloudBtn");
+ if(!sb){if(stEl)stEl.textContent="Supabase client not configured.";return}
+ if(btn)btn.disabled=true;
+ if(stEl)stEl.textContent="Pinging Supabase Edge Function 'chat'...";
+ try{
+  const {data,error}=await sb.functions.invoke("chat",{body:{question:"What is compound interest?",history:[]}});
+  if(!error&&data&&data.reply){
+   cloudAiState="live";cloudAiNote="";
+   if(stEl)stEl.textContent="✔ Cloud AI is LIVE ("+(data.provider||"Cloud")+")!";
+   renderChat();
+  }else{
+   const code=error?.context?.status;
+   let msg="HTTP "+(code||"error");
+   try{msg+=" — "+(await error.context.json()).message}catch(e){}
+   cloudAiState="unavailable";cloudAiNote=code===404?"DEPLOY EDGE FN":"CLOUD ERROR";
+   if(stEl)stEl.textContent="✖ "+msg;
+   renderChat();
+  }
+ }catch(e){
+  if(stEl)stEl.textContent="✖ Network error testing Cloud AI.";
+ }finally{if(btn)btn.disabled=false}
 }
 
 function awardChatGameXp(){
@@ -419,7 +675,7 @@ function awardChatGameXp(){
 function startGenGame(idx){
  if(cgTimer){clearInterval(cgTimer);cgTimer=null}
  const g=chatGames[idx];if(!g)return;
- activeGen={idx,g,i:0,score:0,hearts:3,combo:0,bestCombo:0,done:false,fb:"",won:false,timeLeft:g.seconds||35,items:g.items?mix(g.items):[]};
+ activeGen={idx,g,i:0,score:0,hearts:3,combo:0,bestCombo:0,meter:50,stepFb:null,done:false,fb:"",won:false,timeLeft:g.seconds||35,items:g.items?mix(g.items):[]};
  sfx(880,.1,"square",1180);
  renderGenGame();
  const st=document.getElementById("gameStage");
@@ -443,15 +699,15 @@ function renderGenGame(){
  const st=document.getElementById("gameStage");if(!st||!activeGen)return;
  const a=activeGen,g=a.g;
  if(g.type==="quiz"){
-  const bossMap={scam:"👾 PHISH PHANTOM",budget:"👾 IMPULSE IMP",loans:"👾 EMI OGRE",credit:"👾 SCORE GREMLIN",cards:"👾 INTEREST HYDRA",invest:"👾 INFLATION DRAGON"};
-  const boss=bossMap[g.topic]||"👾 MONEY MONSTER";
+  const bossMap={scam:"👾 PHISH PHANTOM",budget:"👾 IMPULSE IMP",loans:"👾 EMI OGRE",credit:"👾 SCORE GREMLIN",cards:"👾 INTEREST HYDRA",invest:"👾 INFLATION DRAGON",tax:"👾 TAX TITAN",markets:"👾 VOLATILITY VIPER",macro:"👾 REPO GOLEM",corporate:"👾 BALANCE BEAST"};
+  const boss=g.bossName?("👾 "+g.bossName):(bossMap[g.topic]||"👾 MONEY MONSTER");
   const total=g.questions.length,hp=Math.max(0,Math.round((total-a.score)/total*100));
   if(a.done){
    st.innerHTML=`<div class="card game-stage"><h3>${a.won?"🏆 BOSS DEFEATED!":"💀 OUT OF HEARTS"}</h3><p>${a.won?`You cleared <b>${esc(g.title)}</b> with ${a.score}/${total} hits!`:`You scored ${a.score}/${total}. Review the tips and rematch!`}</p>${a.xpMsg?`<p class="out">${esc(a.xpMsg)}</p>`:""}<button onclick="startGenGame(${a.idx})">PLAY AGAIN</button> <button class="alt" onclick="activeGen=null;document.getElementById('gameStage').innerHTML=''">CLOSE</button></div>`;
    return;
   }
   const q=g.questions[a.i];
-  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>${boss}</span><span>${"❤️".repeat(a.hearts)}${"🖤".repeat(3-a.hearts)} · Q${a.i+1}/${total}</span></div><h3>${esc(g.title)}</h3><div class="hp-wrap"><span class="note">BOSS HP</span><div class="hp-bar"><div class="hp-fill" style="width:${hp}%"></div></div></div><p><b>${esc(q.q)}</b></p>${q.options.map((o,k)=>`<button class="opt" onclick="ansGenQuiz(${k},this)">${esc(o)}</button>`).join("")}<div id="genFb"></div></div>`;
+  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>${esc(boss)}</span><span>${"❤️".repeat(a.hearts)}${"🖤".repeat(3-a.hearts)} · Q${a.i+1}/${total}</span></div><h3>${esc(g.title)}</h3><div class="hp-wrap"><span class="note">BOSS HP</span><div class="hp-bar"><div class="hp-fill" style="width:${hp}%"></div></div></div><p><b>${esc(q.q)}</b></p>${q.options.map((o,k)=>`<button class="opt" onclick="ansGenQuiz(${k},this)">${esc(o)}</button>`).join("")}<div id="genFb"></div></div>`;
   return;
  }
  if(g.type==="sorter"){
@@ -467,11 +723,45 @@ function renderGenGame(){
  if(g.type==="budget_challenge"){
   const inc=g.income||30000;
   const step=inc>=50000?1000:500;
-  const maxS=Math.round(inc*0.6);
-  const cats=[["Rent (Need)",0.30,"n"],["Food (Need)",0.15,"n"],["Transport (Need)",0.05,"n"],["Education (Need)",0.05,"n"],["Fun (Want)",0.25,"w"],["Savings",0.20,"s"]];
-  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>🪙 TARGET BUDGET</span><span>INCOME ${fm(inc)}</span></div><h3>${esc(g.title)}</h3><p class="note">${esc(g.subtitle)}</p>${cats.map((c,i)=>`<label>${c[0]}: <b id="cgv${i}"></b></label><input type="range" id="cgs${i}" min="0" max="${maxS}" step="${step}" value="${Math.round(inc*c[1]/step)*step}" oninput="updGenBudget(${inc},${g.needsMaxPct||50},${g.wantsMaxPct||30},${g.targetSavingsPct||20})">`).join("")}<div class="out" id="cgOut" style="margin-top:10px"></div><div id="cgVerdict" style="margin-top:10px"></div><div style="margin-top:12px"><button class="g" onclick="lockGenBudget(${inc},${g.needsMaxPct||50},${g.wantsMaxPct||30},${g.targetSavingsPct||20})">LOCK IN BUDGET ▶</button> <button class="alt" onclick="activeGen=null;document.getElementById('gameStage').innerHTML=''">CLOSE</button></div></div>`;
+  const maxS=Math.round(inc*0.7);
+  const cats=Array.isArray(g.categories)&&g.categories.length
+   ?g.categories.slice(0,8).map(c=>[String(c.label||"Item"),Number(c.pct)||0.15,c.kind==="w"||c.kind==="s"?c.kind:"n"])
+   :[["Rent (Need)",0.30,"n"],["Food (Need)",0.15,"n"],["Transport (Need)",0.05,"n"],["Education (Need)",0.05,"n"],["Fun (Want)",0.25,"w"],["Savings",0.20,"s"]];
+  a.cats=cats;
+  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>🪙 TARGET BUDGET</span><span>INCOME ${fm(inc)}</span></div><h3>${esc(g.title)}</h3><p class="note">${esc(g.subtitle)}</p>${cats.map((c,i)=>`<label>${esc(c[0])}: <b id="cgv${i}"></b></label><input type="range" id="cgs${i}" min="0" max="${maxS}" step="${step}" value="${Math.round(inc*c[1]/step)*step}" oninput="updGenBudget(${inc},${g.needsMaxPct||50},${g.wantsMaxPct||30},${g.targetSavingsPct||20})">`).join("")}<div class="out" id="cgOut" style="margin-top:10px"></div><div id="cgVerdict" style="margin-top:10px"></div><div style="margin-top:12px"><button class="g" onclick="lockGenBudget(${inc},${g.needsMaxPct||50},${g.wantsMaxPct||30},${g.targetSavingsPct||20})">LOCK IN BUDGET ▶</button> <button class="alt" onclick="activeGen=null;document.getElementById('gameStage').innerHTML=''">CLOSE</button></div></div>`;
   updGenBudget(inc,g.needsMaxPct||50,g.wantsMaxPct||30,g.targetSavingsPct||20);
+  return;
  }
+ if(g.type==="scenario"){
+  const total=g.steps.length,metric=g.metricLabel||"Wealth Score";
+  if(a.done){
+   st.innerHTML=`<div class="card game-stage"><h3>${a.won?"🏆 QUEST MASTERED!":"📉 TOUGH MARKET!"}</h3><p>${esc(metric)}: <b>${a.meter}/100</b> (${a.won?"Great financial judgement!":"Try smarter moves to reach 60+."})</p>${a.xpMsg?`<p class="out">${esc(a.xpMsg)}</p>`:""}<button onclick="startGenGame(${a.idx})">PLAY AGAIN</button> <button class="alt" onclick="activeGen=null;document.getElementById('gameStage').innerHTML=''">CLOSE</button></div>`;
+   return;
+  }
+  const step=g.steps[a.i];
+  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>🧭 DECISION QUEST</span><span>STEP ${a.i+1}/${total} · ${esc(metric)}: ${a.meter}/100</span></div><h3>${esc(g.title)}</h3><div class="hp-wrap"><span class="note">${esc(metric)}</span><div class="hp-bar"><div class="meter-fill" style="width:${a.meter}%"></div></div></div><p><b>${esc(step.situation)}</b></p>${step.choices.map((c,k)=>`<button class="opt ${a.stepFb?(c.best?"ok":(a.stepFb.picked===k&&c.delta<0?"no":"")):""}" ${a.stepFb?"disabled":""} onclick="pickScenario(${k})">${esc(c.label)}</button>`).join("")}${a.stepFb?`<div class="note" style="margin-top:10px">${a.stepFb.delta>=0?"✔ ":"✖ "}${esc(a.stepFb.outcome)} (${a.stepFb.delta>=0?"+":""}${a.stepFb.delta})</div><br><button onclick="stepScenario()">${a.i+1>=total?"FINISH ▶":"NEXT STEP ▶"}</button>`:""}</div>`;
+ }
+}
+
+function pickScenario(k){
+ const a=activeGen;if(!a||a.stepFb)return;
+ const ch=a.g.steps[a.i].choices[k];if(!ch)return;
+ a.meter=Math.max(0,Math.min(100,a.meter+ch.delta));
+ a.stepFb={picked:k,delta:ch.delta,outcome:ch.outcome};
+ if(ch.delta>=0){burst(innerWidth/2,innerHeight/2,35);sfx(880,.18,"square",1320)}
+ else{shake();sfx(150,.3,"sawtooth",75)}
+ renderGenGame();
+}
+
+function stepScenario(){
+ const a=activeGen;if(!a)return;
+ a.stepFb=null;
+ if(a.i+1>=a.g.steps.length){
+  a.done=true;a.won=a.meter>=60;
+  if(a.won){const got=awardChatGameXp();a.xpMsg=got?"+15 XP earned!":"Daily custom-game XP cap (3/day) reached — played for fun!"}
+  renderGenGame();return;
+ }
+ a.i++;renderGenGame();
 }
 
 function ansGenQuiz(k,b){
@@ -521,10 +811,16 @@ function finishSorter(){
 }
 
 function readGenBudget(){
- const vals=[0,1,2,3,4,5].map(i=>+(document.getElementById("cgs"+i)?.value||0));
- vals.forEach((v,i)=>{const el=document.getElementById("cgv"+i);if(el)el.textContent=fm(v)});
- const needs=vals[0]+vals[1]+vals[2]+vals[3],wants=vals[4],sav=vals[5],tot=needs+wants+sav;
- return {needs,wants,sav,tot};
+ const cats=activeGen?.cats||[["Rent",0.3,"n"],["Food",0.15,"n"],["Transport",0.05,"n"],["Education",0.05,"n"],["Fun",0.25,"w"],["Savings",0.2,"s"]];
+ let needs=0,wants=0,sav=0;
+ cats.forEach((c,i)=>{
+  const v=+(document.getElementById("cgs"+i)?.value||0);
+  const el=document.getElementById("cgv"+i);if(el)el.textContent=fm(v);
+  if(c[2]==="w")wants+=v;
+  else if(c[2]==="s")sav+=v;
+  else needs+=v;
+ });
+ return {needs,wants,sav,tot:needs+wants+sav};
 }
 
 function updGenBudget(inc,nMax,wMax,sMin){
