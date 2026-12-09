@@ -19,17 +19,26 @@ Deno.serve(async (req) => {
     if (error) throw error;
     if (n > 10) return send({ message: "Daily limit of 10 new words reached." }, 429);
 
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const groqKey = Deno.env.get("GROQ_API_KEY");
+    if (!groqKey) return send({ message: "GROQ_API_KEY is not configured in Supabase secrets." }, 500);
+
+    const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": Deno.env.get("ANTHROPIC_API_KEY")!, "anthropic-version": "2023-06-01" },
+      headers: { "content-type": "application/json", authorization: `Bearer ${groqKey}` },
       body: JSON.stringify({
-        model: "claude-haiku-5-5", max_tokens: 200,
-        system: "Explain the finance term to a young adult in India in at most 2 plain sentences. Do not use the term itself in the explanation. No investment advice. If it is not a money, banking or scam-safety term, reply exactly NOT_FINANCE.",
-        messages: [{ role: "user", content: term }],
+        model: "llama-3.1-8b-instant",
+        max_tokens: 200,
+        messages: [
+          {
+            role: "system",
+            content: "Explain the finance term to a young adult in India in at most 2 plain sentences. Do not use the term itself in the explanation. No investment advice. If it is not a money, banking or scam-safety term, reply exactly NOT_FINANCE.",
+          },
+          { role: "user", content: term },
+        ],
       }),
     });
     if (!res.ok) throw new Error(await res.text());
-    const definition = (await res.json()).content.find((c: { type: string }) => c.type === "text")?.text?.trim();
+    const definition = (await res.json()).choices?.[0]?.message?.content?.trim();
     if (!definition) throw new Error("empty reply");
     if (definition.includes("NOT_FINANCE")) return send({ message: "I only explain money words." }, 422);
     await db.from("term_cache").upsert({ term, definition });

@@ -1,0 +1,12 @@
+# Local secrets & config (never commit to GitHub)
+.env
+.env.*
+config.js
+
+# Supabase CLI & local state
+.supabase/
+
+# Dependencies & OS files
+node_modules/
+.DS_Store
+Thumbs.db
