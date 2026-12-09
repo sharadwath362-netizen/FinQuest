@@ -177,7 +177,7 @@ function setAuthStatus(t){const e=document.getElementById("authStatus");if(e)e.t
 function showAccount(){const g=document.getElementById("authGate");g.hidden=false;if(session){document.getElementById("authIntro").textContent="Signed in as "+(session.user.email||"your account")+". Your progress syncs automatically.";document.getElementById("authForm").hidden=true;document.getElementById("authMode").hidden=true;document.getElementById("authSubmit").hidden=true;document.getElementById("localModeBtn").hidden=false;document.getElementById("localModeBtn").textContent="SIGN OUT";setAuthStatus("Cloud sync is active.")}else{document.getElementById("authForm").hidden=!CLOUD_CONFIGURED;document.getElementById("authMode").hidden=!CLOUD_CONFIGURED;document.getElementById("authSubmit").hidden=!CLOUD_CONFIGURED;document.getElementById("setupNeeded").hidden=CLOUD_CONFIGURED;document.getElementById("localModeBtn").hidden=!CLOUD_CONFIGURED;document.getElementById("localModeBtn").textContent="CONTINUE LOCAL DEMO";}}
 async function loadCloudProfile(user){const [profileRes,progressRes]=await Promise.all([sb.from("player_profiles").select("display_name,xp").eq("id",user.id).maybeSingle(),sb.from("player_progress").select("progress").eq("user_id",user.id).maybeSingle()]);if(profileRes.error||progressRes.error){const er=profileRes.error||progressRes.error;setAuthStatus("Could not load cloud profile: "+er.message);return false}const profile=profileRes.data,detail=progressRes.data; if(detail&&detail.progress){S={...{name:"Player",xp:0,m:{},badges:[],streak:0,last:"",daily:"",coinsOn:true},...detail.progress};S.name=profile?.display_name||S.name;S.xp=Number(profile?.xp??S.xp)||0;}else{const meta=user.user_metadata||{};S={name:String(profile?.display_name||meta.display_name||"Player").slice(0,20),xp:Number(profile?.xp)||0,m:{},badges:[],streak:0,last:"",daily:"",coinsOn:true};}try{localStorage.setItem("fq",JSON.stringify(S))}catch(e){};cloudLoaded=true;await pushCloud();return true}
 async function enterCloud(user){session={user};localDemo=false;setAuthStatus("Loading your saved progress...");const ok=await loadCloudProfile(user);if(!ok){session=null;return}document.getElementById("authGate").hidden=true;document.getElementById("accountBtn").textContent="ACCOUNT ✓";home();syncCoinToggle();}
-async function initCloud(){const gate=document.getElementById("authGate");if(!CLOUD_CONFIGURED){document.getElementById("setupNeeded").hidden=false;document.getElementById("authForm").hidden=true;document.getElementById("authMode").hidden=true;document.getElementById("authSubmit").hidden=true;document.getElementById("localModeBtn").hidden=false;document.getElementById("localModeBtn").textContent="CONTINUE LOCAL DEMO";setAuthStatus("Cloud accounts are not configured yet.");return}try{sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);document.getElementById("setupNeeded").hidden=true;const {data,error}=await sb.auth.getSession();if(error)throw error;if(data.session){await enterCloud(data.session.user)}else{gate.hidden=false;setAuthStatus("Sign in to sync progress across visits and devices.")}}catch(e){console.error(e);document.getElementById("localModeBtn").hidden=false;setAuthStatus("Could not connect to the cloud. You can continue in local demo mode.")}}
+async function initCloud(){const gate=document.getElementById("authGate");if(!CLOUD_CONFIGURED){document.getElementById("setupNeeded").hidden=false;document.getElementById("authForm").hidden=true;document.getElementById("authMode").hidden=true;document.getElementById("authSubmit").hidden=true;document.getElementById("localModeBtn").hidden=false;document.getElementById("localModeBtn").textContent="CONTINUE LOCAL DEMO";setAuthStatus("Cloud accounts are not configured yet.");return}try{sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);document.getElementById("setupNeeded").hidden=true;const {data,error}=await sb.auth.getSession();if(error)throw error;if(data.session){await enterCloud(data.session.user)}else{gate.hidden=false;document.getElementById("localModeBtn").hidden=false;setAuthStatus("Sign in to sync progress across visits and devices.")}}catch(e){console.error(e);document.getElementById("localModeBtn").hidden=false;setAuthStatus("Could not connect to the cloud. You can continue in local demo mode.")}}
 function lvl(){let i=0;LV.forEach((l,k)=>{if(S.xp>=l[1])i=k});return i}
 function toast(t){const e=document.createElement("div");e.className="toast";e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),2200)}
 function today(){return dateKey()}
@@ -348,7 +348,7 @@ async function callProviderText(provider,apiKey,sysPrompt,hist,question,jsonMode
 }
 
 function parseRupees(q,fallback=30000){
- const m=q.toLowerCase().match(/(?:rs\.?|inr|₹)?\s*(\d+(?:\.\d+)?)\s*(k|l|lakh|lakhs)?/i);
+ const m=q.toLowerCase().match(/(?:rs\.?|inr|₹)?\s*(\d[\d,]*(?:\.\d+)?)\s*(k|l|lakh|lakhs)?/i);
  if(!m)return fallback;
  let n=parseFloat(m[1].replace(/,/g,""));
  if(m[2]==="k")n*=1000;
@@ -832,10 +832,10 @@ function updGenBudget(inc,nMax,wMax,sMin){
 
 function lockGenBudget(inc,nMax,wMax,sMin){
  const {needs,wants,sav,tot}=readGenBudget();
- const np=needs/inc*100,wp=wants/inc*100,sp=sav/inc*100;
+ const np=Math.round(needs/inc*100),wp=Math.round(wants/inc*100),sp=Math.round(sav/inc*100);
  const v=document.getElementById("cgVerdict");if(!v)return;
  if(tot>inc){shake();sfx(140,.3,"sawtooth",70);v.innerHTML=`<p style="color:var(--red)">Total spending exceeds ${fm(inc)}! Trim Wants or Needs.</p>`;return}
- if(sp<sMin){shake();sfx(140,.3,"sawtooth",70);v.innerHTML=`<p style="color:var(--red)">Savings is ${Math.round(sp)}% — push it to at least ${sMin}%!</p>`;return}
+ if(sp<sMin){shake();sfx(140,.3,"sawtooth",70);v.innerHTML=`<p style="color:var(--red)">Savings is ${sp}% — push it to at least ${sMin}%!</p>`;return}
  if(np>nMax+5||wp>wMax+5){shake();v.innerHTML=`<p style="color:var(--yel)">Savings hit, but keep Needs ≤ ${nMax+5}% and Wants ≤ ${wMax+5}% for balance.</p>`;return}
  burst(innerWidth/2,innerHeight/2,70);sfx(880,.25,"square",1480);
  const got=awardChatGameXp();
