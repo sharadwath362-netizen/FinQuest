@@ -1,0 +1,22 @@
+create table if not exists public.player_profiles(id uuid primary key references auth.users on delete cascade, display_name text not null default 'Player', xp int not null default 0 check (xp>=0), updated_at timestamptz not null default now());
+create table if not exists public.player_progress(user_id uuid primary key references auth.users on delete cascade, progress jsonb not null default '{}', updated_at timestamptz not null default now());
+create table if not exists public.term_cache(term text primary key, definition text not null);
+create table if not exists public.ai_usage(user_id uuid references auth.users on delete cascade, day date default current_date, n int not null default 1, primary key(user_id,day));
+alter table public.player_profiles enable row level security;
+alter table public.player_progress enable row level security;
+alter table public.term_cache enable row level security;
+alter table public.ai_usage enable row level security;
+drop policy if exists fq_read on public.player_profiles;
+create policy fq_read on public.player_profiles for select to authenticated using (true);
+drop policy if exists fq_insert on public.player_profiles;
+create policy fq_insert on public.player_profiles for insert to authenticated with check (auth.uid()=id);
+drop policy if exists fq_update on public.player_profiles;
+create policy fq_update on public.player_profiles for update to authenticated using (auth.uid()=id) with check (auth.uid()=id);
+drop policy if exists fq_own on public.player_progress;
+create policy fq_own on public.player_progress for all to authenticated using (auth.uid()=user_id) with check (auth.uid()=user_id);
+grant select,insert,update on public.player_profiles, public.player_progress to authenticated;
+grant all on public.term_cache, public.ai_usage to service_role;
+create or replace function public.bump_ai_usage(uid uuid) returns int language sql as $$
+ insert into public.ai_usage(user_id) values(uid) on conflict(user_id,day) do update set n=ai_usage.n+1 returning n $$;
+revoke execute on function public.bump_ai_usage(uuid) from public, anon, authenticated;
+grant execute on function public.bump_ai_usage(uuid) to service_role;
