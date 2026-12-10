@@ -281,9 +281,14 @@ Deno.serve(async (req) => {
     }
 
     if (user) {
-      const { data: n, error } = await db.rpc("bump_ai_usage", { uid: user.id });
-      if (error) throw error;
-      if (n > 50) return send({ message: "Daily AI guide limit (50) reached. Try again tomorrow!" }, 429);
+      try {
+        const { data: n, error } = await db.rpc("bump_ai_usage", { uid: user.id });
+        if (!error && typeof n === "number" && n > 50) {
+          return send({ message: "Daily AI guide limit (50) reached. Try again tomorrow!" }, 429);
+        }
+      } catch (usageErr) {
+        console.warn("bump_ai_usage skipped:", usageErr);
+      }
     } else if (!checkGuestLimit(req, 20)) {
       return send({ message: "Guest hourly limit reached. Sign in for higher daily limits!" }, 429);
     }
@@ -328,7 +333,9 @@ Deno.serve(async (req) => {
     console.error(e);
     const msg = e instanceof Error && e.message === "NO_AI_KEY"
       ? "No AI API key configured in Supabase secrets (set GROQ_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY)."
-      : "Could not reach the AI guide right now.";
+      : e instanceof Error
+        ? e.message.slice(0, 180)
+        : "Could not reach the AI guide right now.";
     return send({ message: msg }, 500);
   }
 });

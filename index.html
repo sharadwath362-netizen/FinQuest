@@ -300,18 +300,37 @@ function formatAiText(s){
 }
 
 function validateGenGame(g){
- if(!g||typeof g!=="object"||typeof g.title!=="string"||typeof g.subtitle!=="string")return false;
+ if(!g||typeof g!=="object"||typeof g.title!=="string")return false;
+ if(typeof g.subtitle!=="string")g.subtitle="Custom FinQuest Challenge";
  if(g.type==="quiz"){
-  return Array.isArray(g.questions)&&g.questions.length>=2&&g.questions.every(q=>q&&typeof q.q==="string"&&Array.isArray(q.options)&&q.options.length>=2&&q.options.length<=4&&typeof q.answer==="number"&&q.answer>=0&&q.answer<q.options.length&&typeof q.explain==="string");
+  if(!Array.isArray(g.questions)||g.questions.length<2)return false;
+  return g.questions.every(q=>{
+   if(!q||typeof q!=="object"||typeof q.q!=="string"||!Array.isArray(q.options)||q.options.length<2||q.options.length>4)return false;
+   q.answer=Number(q.answer);
+   if(typeof q.explain!=="string")q.explain="";
+   return Number.isInteger(q.answer)&&q.answer>=0&&q.answer<q.options.length;
+  });
  }
  if(g.type==="sorter"){
-  return typeof g.leftLabel==="string"&&typeof g.rightLabel==="string"&&Array.isArray(g.items)&&g.items.length>=4&&g.items.every(it=>it&&typeof it.text==="string"&&(it.side==="left"||it.side==="right")&&typeof it.explain==="string");
+  if(typeof g.leftLabel!=="string"||typeof g.rightLabel!=="string"||!Array.isArray(g.items)||g.items.length<4)return false;
+  return g.items.every(it=>{
+   if(!it||typeof it!=="object"||typeof it.text!=="string")return false;
+   it.side=String(it.side||"").toLowerCase().trim();
+   if(typeof it.explain!=="string")it.explain="";
+   return it.side==="left"||it.side==="right";
+  });
  }
  if(g.type==="budget_challenge"){
-  return typeof g.income==="number"&&g.income>=1000&&g.income<=100000000;
+  g.income=Number(String(g.income||"").replace(/,/g,""));
+  return Number.isFinite(g.income)&&g.income>=1000&&g.income<=100000000;
  }
  if(g.type==="scenario"){
-  return Array.isArray(g.steps)&&g.steps.length>=2&&g.steps.every(st=>st&&typeof st.situation==="string"&&Array.isArray(st.choices)&&st.choices.length>=2&&st.choices.every(c=>c&&typeof c.label==="string"&&typeof c.delta==="number"&&typeof c.outcome==="string"));
+  if(!Array.isArray(g.steps)||g.steps.length<2)return false;
+  return g.steps.every(st=>st&&typeof st.situation==="string"&&Array.isArray(st.choices)&&st.choices.length>=2&&st.choices.every(c=>{
+   if(!c||typeof c!=="object"||typeof c.label!=="string"||typeof c.outcome!=="string")return false;
+   c.delta=Number(c.delta);
+   return Number.isFinite(c.delta);
+  }));
  }
  return false;
 }
@@ -535,7 +554,7 @@ async function askGuide(prefill){
   }
  }
 
- if(!res&&!blockMsg&&CLOUD_CONFIGURED&&sb){
+ if(!res&&!blockMsg&&!cfg.apiKey&&CLOUD_CONFIGURED&&sb){
   try{
    const {data,error}=await sb.functions.invoke("chat",{body:{question:q,history:hist}});
    if(!error&&data&&data.reply&&validateGenGame(data.game)){
@@ -608,8 +627,10 @@ function openAiSetup(){
    <input id="aiKey" type="password" value="${esc(cfg.apiKey)}" placeholder="Paste Groq (gsk_...), Gemini (AIza...), or OpenAI (sk-...) key">
    <div style="display:flex;gap:8px;flex-wrap:wrap">
     <button type="button" class="g" onclick="saveAiModal()">SAVE &amp; ACTIVATE</button>
+    <button type="button" class="alt" onclick="testBrowserAiKey()">TEST KEY</button>
     <button type="button" class="alt" onclick="clearAiModal()">CLEAR KEY</button>
    </div>
+   <div id="aiKeyTestStatus" class="note" style="margin-top:8px" role="status"></div>
   </div>
   <div class="card" style="margin:10px 0">
    <b>Option 2: Supabase Cloud AI (Production)</b>
@@ -637,6 +658,20 @@ function clearAiModal(){
  toast("Browser AI key cleared");
  document.getElementById("aiModal")?.remove();
  renderChat();
+}
+
+async function testBrowserAiKey(){
+ const prov=document.getElementById("aiProv").value;
+ const key=document.getElementById("aiKey").value.trim();
+ const out=document.getElementById("aiKeyTestStatus");
+ if(!key){if(out)out.textContent="Paste an API key first.";return}
+ if(out)out.textContent="Testing "+prov.toUpperCase()+"...";
+ try{
+  const r=await callProviderText(prov,key,"Reply with OK.",[],"Say OK",false);
+  if(out)out.innerHTML=`<span style="color:var(--grn)">✔ Connected (${esc(r.slice(0,20))})! Click SAVE &amp; ACTIVATE.</span>`;
+ }catch(e){
+  if(out)out.innerHTML=`<span style="color:var(--red)">✖ ${esc(e.message||"Connection failed")}</span>`;
+ }
 }
 
 async function testCloudAi(){
