@@ -802,7 +802,7 @@ function renderGenGame(){
    return;
   }
   const q=g.questions[a.i];
-  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>${esc(boss)}</span><span>${"❤️".repeat(a.hearts)}${"🖤".repeat(3-a.hearts)} · Q${a.i+1}/${total}</span></div><h3>${esc(g.title)}</h3><div class="hp-wrap"><span class="note">BOSS HP</span><div class="hp-bar"><div class="hp-fill" style="width:${hp}%"></div></div></div><p><b>${esc(q.q)}</b></p>${q.options.map((o,k)=>`<button class="opt" onclick="ansGenQuiz(${k},this)">${esc(o)}</button>`).join("")}<div id="genFb"></div></div>`;
+  st.innerHTML=`<div class="card game-stage"><div class="msg-meta"><span>${esc(boss)}</span><span id="genHearts">${"❤️".repeat(a.hearts)}${"🖤".repeat(3-a.hearts)} · Q${a.i+1}/${total}</span></div><h3>${esc(g.title)}</h3><div class="hp-wrap"><span class="note">BOSS HP</span><div class="hp-bar"><div class="hp-fill" style="width:${hp}%"></div></div></div><p><b>${esc(q.q)}</b></p>${q.options.map((o,k)=>`<button class="opt" onclick="ansGenQuiz(${k},this)">${esc(o)}</button>`).join("")}<div id="genFb"></div></div>`;
   return;
  }
  if(g.type==="sorter"){
@@ -861,11 +861,24 @@ function stepScenario(){
 
 function ansGenQuiz(k,b){
  const a=activeGen,q=a.g.questions[a.i],ok=k===q.answer;
- document.querySelectorAll("#gameStage .opt").forEach((o,n)=>{o.disabled=1;if(n===q.answer)o.classList.add("ok")});
- if(!ok){b.classList.add("no");a.hearts--;shake();sfx(140,.35,"sawtooth",60)}else{a.score++;burst(innerWidth/2,innerHeight/2,45);sfx(880,.2,"square",1320)}
  const fb=document.getElementById("genFb");
- const nextLabel=a.hearts<=0||a.i+1>=a.g.questions.length?"FINISH ▶":"NEXT ▶";
- if(fb)fb.innerHTML=`<p class="note">${ok?"Direct hit! ":"Ouch! "}${esc(q.explain)}</p><button onclick="stepGenQuiz()">${nextLabel}</button>`;
+ if(ok){
+  document.querySelectorAll("#gameStage .opt").forEach(o=>o.disabled=1);
+  b.classList.add("ok");
+  a.score++;burst(innerWidth/2,innerHeight/2,45);sfx(880,.2,"square",1320);
+  const nextLabel=a.i+1>=a.g.questions.length?"FINISH ▶":"NEXT ▶";
+  if(fb)fb.innerHTML=`<p class="note">✔ Direct hit! ${esc(q.explain)}</p><button onclick="stepGenQuiz()">${nextLabel}</button>`;
+ }else{
+  b.disabled=1;b.classList.add("no");a.hearts--;shake();sfx(140,.35,"sawtooth",60);
+  const hEl=document.getElementById("genHearts");
+  if(hEl)hEl.textContent=`${"❤️".repeat(Math.max(0,a.hearts))}${"🖤".repeat(Math.max(0,3-a.hearts))} · Q${a.i+1}/${a.g.questions.length}`;
+  if(a.hearts<=0){
+   document.querySelectorAll("#gameStage .opt").forEach(o=>o.disabled=1);
+   if(fb)fb.innerHTML=`<p class="note" style="color:var(--red)">✖ Out of hearts! ${esc(q.explain)}</p><button onclick="stepGenQuiz()">FINISH ▶</button>`;
+  }else if(fb){
+   fb.innerHTML=`<p class="note" style="color:var(--red)">✖ Not quite (-1 ❤️). Try another option!</p>`;
+  }
+ }
 }
 
 function stepGenQuiz(){
