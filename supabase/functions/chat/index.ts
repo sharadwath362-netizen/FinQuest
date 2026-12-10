@@ -213,7 +213,9 @@ async function callProvider(
   }
 
   if (geminiKey) {
-    const model = Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash";
+    const models = Deno.env.get("GEMINI_MODEL")
+      ? [Deno.env.get("GEMINI_MODEL")!]
+      : ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
     const contents = [
       ...history.map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
@@ -221,25 +223,32 @@ async function callProvider(
       })),
       { role: "user", parts: [{ text: question }] },
     ];
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-          contents,
-          generationConfig: {
-            temperature: 0.45,
-            maxOutputTokens: 2048,
-            responseMimeType: "application/json",
-          },
-        }),
-      },
-    );
-    if (!res.ok) throw new Error(`Gemini ${res.status}: ${await res.text()}`);
-    const raw = (await res.json()).candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
-    return { raw, provider: "Gemini" };
+    let lastErr = "Gemini request failed";
+    for (const model of models) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+            contents,
+            generationConfig: {
+              temperature: 0.45,
+              maxOutputTokens: 2048,
+              responseMimeType: "application/json",
+            },
+          }),
+        },
+      );
+      if (res.ok) {
+        const raw = (await res.json()).candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
+        return { raw, provider: "Gemini" };
+      }
+      lastErr = `Gemini ${res.status}: ${await res.text()}`;
+      if (res.status !== 404 && !(res.status === 400 && /model|not found|no longer available|not supported/i.test(lastErr))) break;
+    }
+    throw new Error(lastErr);
   }
 
   if (openaiKey) {

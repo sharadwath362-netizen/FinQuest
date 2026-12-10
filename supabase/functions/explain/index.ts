@@ -28,21 +28,28 @@ async function explainWithProvider(term: string): Promise<string> {
   }
 
   if (geminiKey) {
-    const model = Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash";
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: EXPLAIN_PROMPT }] },
-          contents: [{ role: "user", parts: [{ text: term }] }],
-          generationConfig: { maxOutputTokens: 240, temperature: 0.3 },
-        }),
-      },
-    );
-    if (!res.ok) throw new Error(await res.text());
-    return (await res.json()).candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
+    const models = Deno.env.get("GEMINI_MODEL")
+      ? [Deno.env.get("GEMINI_MODEL")!]
+      : ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"];
+    let lastErr = "Gemini request failed";
+    for (const model of models) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: EXPLAIN_PROMPT }] },
+            contents: [{ role: "user", parts: [{ text: term }] }],
+            generationConfig: { maxOutputTokens: 240, temperature: 0.3 },
+          }),
+        },
+      );
+      if (res.ok) return (await res.json()).candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "";
+      lastErr = await res.text();
+      if (res.status !== 404 && !(res.status === 400 && /model|not found|no longer available|not supported/i.test(lastErr))) break;
+    }
+    throw new Error(lastErr);
   }
 
   if (openaiKey) {

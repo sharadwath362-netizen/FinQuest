@@ -152,19 +152,35 @@ const OPENAI_API_KEY = window.FINQUEST_OPENAI_KEY || "PASTE_OPENAI_API_KEY";
 const GROQ_CONFIGURED = !!GROQ_API_KEY && !GROQ_API_KEY.includes("PASTE_");
 const CLOUD_CONFIGURED = /^https:\/\//.test(SUPABASE_URL) && !SUPABASE_URL.includes("PASTE_") && !!SUPABASE_ANON_KEY && !SUPABASE_ANON_KEY.includes("PASTE_");
 let sb=null, session=null, cloudSaveTimer=null, authMode="signin", cloudLoaded=false, localDemo=false, cloudAiState="unknown", cloudAiNote="";
+function detectAiProvider(k){
+ const s=String(k||"").trim();
+ if(s.startsWith("gsk_"))return "groq";
+ if(s.startsWith("AIza"))return "gemini";
+ if(s.startsWith("sk-or-"))return "openrouter";
+ if(s.startsWith("sk-ant-"))return "anthropic";
+ if(s.startsWith("sk-"))return "openai";
+ return null;
+}
 function getAiCfg(){
  let saved=null;
  try{saved=JSON.parse(localStorage.getItem("fq_ai")||"null")}catch(e){}
- if(saved&&saved.apiKey&&saved.provider)return saved;
- if(GROQ_CONFIGURED)return {provider:"groq",apiKey:GROQ_API_KEY};
- if(GEMINI_API_KEY&&!GEMINI_API_KEY.includes("PASTE_"))return {provider:"gemini",apiKey:GEMINI_API_KEY};
- if(OPENAI_API_KEY&&!OPENAI_API_KEY.includes("PASTE_"))return {provider:"openai",apiKey:OPENAI_API_KEY};
- return {provider:"groq",apiKey:""};
+ if(saved&&saved.apiKey){
+  const prov=(!saved.provider||saved.provider==="auto")?(detectAiProvider(saved.apiKey)||"groq"):saved.provider;
+  return {provider:prov,apiKey:saved.apiKey,model:saved.model||""};
+ }
+ if(GROQ_CONFIGURED)return {provider:"groq",apiKey:GROQ_API_KEY,model:""};
+ if(GEMINI_API_KEY&&!GEMINI_API_KEY.includes("PASTE_"))return {provider:"gemini",apiKey:GEMINI_API_KEY,model:""};
+ if(OPENAI_API_KEY&&!OPENAI_API_KEY.includes("PASTE_"))return {provider:"openai",apiKey:OPENAI_API_KEY,model:""};
+ return {provider:"auto",apiKey:"",model:""};
 }
 function saveAiCfg(cfg){
  try{
   if(!cfg||!cfg.apiKey)localStorage.removeItem("fq_ai");
-  else localStorage.setItem("fq_ai",JSON.stringify({provider:cfg.provider||"groq",apiKey:cfg.apiKey.trim()}));
+  else{
+   const k=cfg.apiKey.trim();
+   const p=(!cfg.provider||cfg.provider==="auto")?(detectAiProvider(k)||"groq"):cfg.provider;
+   localStorage.setItem("fq_ai",JSON.stringify({provider:p,apiKey:k,model:String(cfg.model||"").trim()}));
+  }
  }catch(e){}
 }
 let S;try{S=JSON.parse(localStorage.getItem("fq")||"null")}catch(e){}
@@ -335,35 +351,70 @@ function validateGenGame(g){
  return false;
 }
 
-async function callProviderText(provider,apiKey,sysPrompt,hist,question,jsonMode){
- if(provider==="gemini"){
+async function callProviderText(provider,apiKey,sysPrompt,hist,question,jsonMode,customModel){
+ const detected=detectAiProvider(apiKey);
+ const prov=(!provider||provider==="auto")?(detected||"groq"):(detected&&detected!==provider?detected:provider);
+ const isModelErr=(st,msg)=>st===404||(st===400&&/model|not found|no longer available|not supported/i.test(msg));
+
+ if(prov==="gemini"){
+  const models=customModel?[customModel]:["gemini-3.5-flash-lite","gemini-2.5-flash-lite","gemini-2.5-flash","gemini-2.0-flash"];
   const contents=[...hist.map(m=>({role:m.role==="assistant"?"model":"user",parts:[{text:m.text}]})),{role:"user",parts:[{text:question}]}];
   const cfg={temperature:0.45,maxOutputTokens:jsonMode?2048:260};
   if(jsonMode)cfg.responseMimeType="application/json";
-  const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,{
-   method:"POST",
-   headers:{"content-type":"application/json"},
-   body:JSON.stringify({systemInstruction:{parts:[{text:sysPrompt}]},contents,generationConfig:cfg})
-  });
-  if(!r.ok){
+  let lastErr="Gemini request failed";
+  for(const model of models){
+   const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,{
+    method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({systemInstruction:{parts:[{text:sysPrompt}]},contents,generationConfig:cfg})
+   });
+   if(r.ok){
+    const d=await r.json();
+    return d.candidates?.[0]?.content?.parts?.[0]?.text?.trim()||"";
+   }
    let err="Gemini HTTP "+r.status;
    try{err=(await r.json()).error?.message||err}catch(e){}
-   throw new Error(err);
+   lastErr=err;
+   if(!isModelErr(r.status,err))break;
   }
-  const d=await r.json();
-  return d.candidates?.[0]?.content?.parts?.[0]?.text?.trim()||"";
+  throw new Error(lastErr);
  }
- const url=provider==="openai"?"https://api.openai.com/v1/chat/completions":"https://api.groq.com/openai/v1/chat/completions";
- const model=provider==="openai"?"gpt-4o-mini":"llama-3.3-70b-versatile";
- const body={model,max_tokens:jsonMode?1800:260,temperature:0.45,messages:[{role:"system",content:sysPrompt},...hist.map(m=>({role:m.role,content:m.text})),{role:"user",content:question}]};
- if(jsonMode)body.response_format={type:"json_object"};
- const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+apiKey},body:JSON.stringify(body)});
- if(!r.ok){
-  let err=(provider==="openai"?"OpenAI":"Groq")+" HTTP "+r.status;
+
+ if(prov==="anthropic"){
+  const models=customModel?[customModel]:["claude-3-5-haiku-latest","claude-3-5-sonnet-latest"];
+  let lastErr="Anthropic request failed";
+  for(const model of models){
+   const r=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",
+    headers:{"content-type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+    body:JSON.stringify({model,max_tokens:jsonMode?1800:260,system:sysPrompt,messages:[...hist.map(m=>({role:m.role==="assistant"?"assistant":"user",content:m.text})),{role:"user",content:question}]})
+   });
+   if(r.ok){
+    return (await r.json()).content?.find(c=>c.type==="text")?.text?.trim()||"";
+   }
+   let err="Anthropic HTTP "+r.status;
+   try{err=(await r.json()).error?.message||err}catch(e){}
+   lastErr=err;
+   if(!isModelErr(r.status,err))break;
+  }
+  throw new Error(lastErr);
+ }
+
+ const urlMap={openai:"https://api.openai.com/v1/chat/completions",openrouter:"https://openrouter.ai/api/v1/chat/completions",groq:"https://api.groq.com/openai/v1/chat/completions"};
+ const defModels={openai:["gpt-4o-mini","gpt-4.1-mini"],openrouter:["google/gemini-2.5-flash-lite","meta-llama/llama-3.3-70b-instruct:free","openai/gpt-4o-mini"],groq:["llama-3.3-70b-versatile","llama-3.1-8b-instant"]};
+ const url=urlMap[prov]||urlMap.groq;
+ const models=customModel?[customModel]:(defModels[prov]||defModels.groq);
+ let lastErr=prov.toUpperCase()+" request failed";
+ for(const model of models){
+  const body={model,max_tokens:jsonMode?1800:260,temperature:0.45,messages:[{role:"system",content:sysPrompt},...hist.map(m=>({role:m.role,content:m.text})),{role:"user",content:question}]};
+  if(jsonMode&&prov!=="openrouter")body.response_format={type:"json_object"};
+  const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json",authorization:"Bearer "+apiKey},body:JSON.stringify(body)});
+  if(r.ok)return (await r.json()).choices?.[0]?.message?.content?.trim()||"";
+  let err=prov.toUpperCase()+" HTTP "+r.status;
   try{err=(await r.json()).error?.message||err}catch(e){}
-  throw new Error(err);
+  lastErr=err;
+  if(!isModelErr(r.status,err))break;
  }
- return (await r.json()).choices?.[0]?.message?.content?.trim()||"";
+ throw new Error(lastErr);
 }
 
 function parseRupees(q,fallback=30000){
@@ -532,7 +583,7 @@ async function askGuide(prefill){
 
  if(cfg.apiKey){
   try{
-   const raw=await callProviderText(cfg.provider,cfg.apiKey,LIVE_SYSTEM_PROMPT,hist,q,true);
+   const raw=await callProviderText(cfg.provider,cfg.apiKey,LIVE_SYSTEM_PROMPT,hist,q,true,cfg.model);
    const cleaned=raw.replace(/^```json\s*/i,"").replace(/```$/i,"").trim();
    const p=JSON.parse(cleaned);
    if(p.off_topic){
@@ -617,14 +668,19 @@ function openAiSetup(){
   <p class="note">FinQuest Guide can run via your <b>Supabase Cloud Edge Function</b> (for all users) or directly from your browser using a personal API key (saved only in your browser's localStorage).</p>
   <div class="card" style="margin:10px 0">
    <b>Option 1: Instant Browser Live AI (BYOK)</b>
-   <label for="aiProv">Provider</label>
+   <label for="aiProv">Provider (auto-detected from your key)</label>
    <select id="aiProv">
+    <option value="auto" ${cfg.provider==="auto"?"selected":""}>Auto-Detect from API Key</option>
     <option value="groq" ${cfg.provider==="groq"?"selected":""}>Groq (Llama 3.3 70B — Free &amp; Ultra-Fast)</option>
-    <option value="gemini" ${cfg.provider==="gemini"?"selected":""}>Google Gemini (Gemini 2.5 Flash — Free Tier)</option>
+    <option value="gemini" ${cfg.provider==="gemini"?"selected":""}>Google Gemini (3.5 Flash-Lite / 2.5 Flash)</option>
     <option value="openai" ${cfg.provider==="openai"?"selected":""}>OpenAI (GPT-4o mini)</option>
+    <option value="openrouter" ${cfg.provider==="openrouter"?"selected":""}>OpenRouter (Any Model)</option>
+    <option value="anthropic" ${cfg.provider==="anthropic"?"selected":""}>Anthropic (Claude)</option>
    </select>
-   <label for="aiKey">API Key (stored locally in this browser only)</label>
-   <input id="aiKey" type="password" value="${esc(cfg.apiKey)}" placeholder="Paste Groq (gsk_...), Gemini (AIza...), or OpenAI (sk-...) key">
+   <label for="aiKey">API Key (paste any Groq, Gemini, OpenAI, OpenRouter, or Claude key)</label>
+   <input id="aiKey" type="password" value="${esc(cfg.apiKey)}" oninput="const d=detectAiProvider(this.value);if(d)document.getElementById('aiProv').value=d" placeholder="gsk_... / AIza... / sk-... / sk-or-... / sk-ant-...">
+   <label for="aiModel">Model (optional — leave blank for automatic fallback)</label>
+   <input id="aiModel" value="${esc(cfg.model||"")}" placeholder="e.g. gemini-3.5-flash-lite, llama-3.3-70b-versatile, gpt-4o-mini">
    <div style="display:flex;gap:8px;flex-wrap:wrap">
     <button type="button" class="g" onclick="saveAiModal()">SAVE &amp; ACTIVATE</button>
     <button type="button" class="alt" onclick="testBrowserAiKey()">TEST KEY</button>
@@ -646,9 +702,11 @@ function openAiSetup(){
 function saveAiModal(){
  const prov=document.getElementById("aiProv").value;
  const key=document.getElementById("aiKey").value.trim();
+ const model=document.getElementById("aiModel")?.value.trim()||"";
  if(!key){toast("Paste an API key first");return}
- saveAiCfg({provider:prov,apiKey:key});
- toast("Live AI ("+prov.toUpperCase()+") activated!");
+ const used=detectAiProvider(key)||prov;
+ saveAiCfg({provider:used,apiKey:key,model});
+ toast("Live AI ("+used.toUpperCase()+") activated!");
  document.getElementById("aiModal")?.remove();
  renderChat();
 }
@@ -663,12 +721,14 @@ function clearAiModal(){
 async function testBrowserAiKey(){
  const prov=document.getElementById("aiProv").value;
  const key=document.getElementById("aiKey").value.trim();
+ const model=document.getElementById("aiModel")?.value.trim()||"";
  const out=document.getElementById("aiKeyTestStatus");
  if(!key){if(out)out.textContent="Paste an API key first.";return}
- if(out)out.textContent="Testing "+prov.toUpperCase()+"...";
+ const used=detectAiProvider(key)||prov;
+ if(out)out.textContent="Testing "+used.toUpperCase()+"...";
  try{
-  const r=await callProviderText(prov,key,"Reply with OK.",[],"Say OK",false);
-  if(out)out.innerHTML=`<span style="color:var(--grn)">✔ Connected (${esc(r.slice(0,20))})! Click SAVE &amp; ACTIVATE.</span>`;
+  const r=await callProviderText(used,key,"Reply with OK.",[],"Say OK",false,model);
+  if(out)out.innerHTML=`<span style="color:var(--grn)">✔ Connected to ${esc(used.toUpperCase())} (${esc(r.slice(0,20))})! Click SAVE &amp; ACTIVATE.</span>`;
  }catch(e){
   if(out)out.innerHTML=`<span style="color:var(--red)">✖ ${esc(e.message||"Connection failed")}</span>`;
  }
